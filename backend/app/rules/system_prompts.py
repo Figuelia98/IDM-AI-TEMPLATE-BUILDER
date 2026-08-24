@@ -270,7 +270,7 @@ def create_conversation_message(
     instruction: str,
     mode: ChatMode = "ask",
 ) -> dict:
-    """Create a formatted message for the Claude API.
+    """Create a formatted message for the OpenAI API.
     
     Args:
         system_prompt: System prompt for the mode
@@ -279,7 +279,7 @@ def create_conversation_message(
         mode: Chat mode
         
     Returns:
-        Formatted message for Claude API
+        Formatted message for OpenAI API
     """
     import json
     

@@ -30,7 +30,7 @@ export default function AiChat({ messages, busy, canUndo, ai, onSend, onUndo }) 
           <div>
             <h3 className="text-sm font-semibold text-infor-navy">AI editor</h3>
             <p className="text-xs text-slate-500">
-              {enabled ? `Using ${ai.model || 'Claude'}` : ai?.reason || 'AI unavailable'}
+              {enabled ? `Using ${ai.model || 'OpenAI'}` : ai?.reason || 'AI unavailable'}
             </p>
           </div>
           <button type="button" className="btn-secondary !px-2 !py-1 text-xs" disabled={!canUndo || busy} onClick={onUndo}>

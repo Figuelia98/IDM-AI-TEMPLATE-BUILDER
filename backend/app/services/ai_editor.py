@@ -9,7 +9,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from anthropic import Anthropic
+from openai import OpenAI
 
 from app.models import FieldNode, FieldPatch, TemplateOperation
 from app.rules import ChatMode, get_system_prompt
@@ -18,41 +18,40 @@ from app.services.structure_parser import flatten_leaves
 
 logger = logging.getLogger(__name__)
 
-# Default to Claude Sonnet 5 — a strong, cost-effective fit for the structured
-# JSON editing/generation this app performs. Override with ANTHROPIC_MODEL.
-DEFAULT_MODEL = "claude-sonnet-5"
+# OpenAI is the active provider. Override the model with OPENAI_MODEL.
+DEFAULT_MODEL = "gpt-4o-mini"
 MAX_OUTPUT_TOKENS = 8192
 ENV_PATH = Path(__file__).resolve().parents[2] / ".env"
 MAX_FIELDS = 180
 
 
-def anthropic_configured() -> bool:
-    return bool(os.getenv("ANTHROPIC_API_KEY", "").strip())
+def ai_configured() -> bool:
+    return bool(os.getenv("OPENAI_API_KEY", "").strip())
 
 
 def get_ai_model() -> str:
-    return os.getenv("ANTHROPIC_MODEL", DEFAULT_MODEL).strip() or DEFAULT_MODEL
+    return os.getenv("OPENAI_MODEL", DEFAULT_MODEL).strip() or DEFAULT_MODEL
 
 
-def _client() -> Anthropic:
-    return Anthropic(api_key=os.getenv("ANTHROPIC_API_KEY", "").strip())
+def _client() -> OpenAI:
+    return OpenAI(api_key=os.getenv("OPENAI_API_KEY", "").strip())
 
 
 def get_ai_status() -> dict[str, Any]:
-    key_configured = anthropic_configured()
+    key_configured = ai_configured()
     env_file_found = ENV_PATH.is_file()
     model = get_ai_model() if key_configured else None
     if key_configured:
         reason = "API key configured"
         enabled = True
     elif env_file_found:
-        reason = "ANTHROPIC_API_KEY not set in backend/.env"
+        reason = "OPENAI_API_KEY not set in backend/.env"
         enabled = False
     else:
-        reason = "backend/.env not found; set ANTHROPIC_API_KEY environment variable"
+        reason = "backend/.env not found; set OPENAI_API_KEY environment variable"
         enabled = False
     return {
-        "provider": "anthropic",
+        "provider": "openai",
         "enabled": enabled,
         "reason": reason,
         "model": model,
@@ -62,19 +61,22 @@ def get_ai_status() -> dict[str, Any]:
 
 
 def _call_ai(system_prompt: str, payload: dict[str, Any]) -> str:
-    """Call Claude with a system prompt + a JSON user payload; return raw text.
+    """Call the LLM with a system prompt + a JSON user payload; return raw text.
 
     The system prompts instruct the model to return JSON only; callers parse the
     result with ``_parse_json`` (which tolerates minor wrapping).
     """
     client = _client()
-    response = client.messages.create(
+    response = client.chat.completions.create(
         model=get_ai_model(),
-        max_tokens=MAX_OUTPUT_TOKENS,
-        system=system_prompt,
-        messages=[{"role": "user", "content": json.dumps(payload, ensure_ascii=False)}],
+        temperature=0.1,
+        response_format={"type": "json_object"},
+        messages=[
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
+        ],
     )
-    return "".join(block.text for block in response.content if block.type == "text").strip()
+    return (response.choices[0].message.content or "").strip()
 
 
 def propose_edits(
@@ -85,7 +87,7 @@ def propose_edits(
     extra_fields: list[dict[str, str | None]] | None = None,
     controls: list[dict[str, str | None]] | None = None,
 ) -> tuple[str, list[TemplateOperation]]:
-    """Generate template edits (operations) using Claude.
+    """Generate template edits (operations) using the LLM.
 
     Returns a summary plus a list of :class:`TemplateOperation`:
     - ``set_value``   : change a field value in the structure XML
@@ -99,7 +101,7 @@ def propose_edits(
     if not instruction:
         raise ValueError("Instruction is empty")
     inventory = _inventory(tree, extra_fields)
-    if not anthropic_configured():
+    if not ai_configured():
         summary, patches = _heuristic_patches(inventory, instruction)
         return summary, [_op_from_patch(p) for p in patches]
 
@@ -129,14 +131,14 @@ def generate_template_spec(tree: FieldNode, demand_text: str) -> dict[str, Any]:
 
     The spec is ``{title, sections: [{title, repeating, fields: [{label, xpath, type}]}]}``.
     Every field xpath is validated against the structure inventory; unknown xpaths and
-    empty sections are dropped. Requires Claude to be configured.
+    empty sections are dropped. Requires OpenAI to be configured.
     """
     demand_text = (demand_text or "").strip()
     if not demand_text:
         raise ValueError("Demand text is empty")
-    if not anthropic_configured():
+    if not ai_configured():
         raise RuntimeError(
-            "Claude is not configured. Set ANTHROPIC_API_KEY in backend/.env to generate templates."
+            "OpenAI is not configured. Set OPENAI_API_KEY in backend/.env to generate templates."
         )
 
     inventory = _inventory(tree)
@@ -308,7 +310,7 @@ def _heuristic_patches(inventory: list[dict[str, str | None]], instruction: str)
     )
     if not match:
         raise RuntimeError(
-            "Claude is not configured. Set ANTHROPIC_API_KEY in backend/.env, "
+            "OpenAI is not configured. Set OPENAI_API_KEY in backend/.env, "
             "or use: set <field> to <value>"
         )
     target = match.group(1).strip().strip("\"'")
@@ -325,7 +327,7 @@ def _heuristic_patches(inventory: list[dict[str, str | None]], instruction: str)
         hits = hits[:3]
     patches = [FieldPatch(xpath=str(item["xpath"]), value=value) for item in hits]
     labels = ", ".join((item.get("label") or item.get("name") or "") for item in hits)
-    return f"Updated {labels} (Claude key not configured; used local parser).", patches
+    return f"Updated {labels} (OpenAI key not configured; used local parser).", patches
 
 
 def _norm(value: str | None) -> str:
