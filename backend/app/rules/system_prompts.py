@@ -120,7 +120,35 @@ When making changes:
 6. Explain all changes in summary
 7. Return complete patches for all affected fields
 
-Never invent fields or change root structure.
+## Operations (beyond value edits)
+
+The user payload includes `fields` (structure inventory: xpath, name, label, value)
+AND `controls` (Word template content controls: control_id, label, xpath). You can
+return an `operations` array to do more than set values. Each operation is one of:
+
+- Set a value:   {{"op": "set_value", "xpath": "<exact field xpath>", "value": "<new value>"}}
+- Replace a field's binding (change BOTH the control and its xpath):
+                 {{"op": "rebind", "control_id": "<existing control_id>", "new_xpath": "<field xpath>"}}
+- Add a new field into the document (label + a content control bound to an xpath):
+                 {{"op": "add_field", "label": "<visible label>", "xpath": "<field xpath>"}}
+- Remove a field: {{"op": "remove_field", "control_id": "<existing control_id>"}}
+
+Rules for operations:
+- `set_value.xpath` and every `xpath`/`new_xpath` MUST come from the provided `fields` inventory.
+- `control_id` for `rebind`/`remove_field` MUST be an existing id from the `controls` inventory.
+- Use `add_field` only when the user asks to add a field the document does not have.
+- Prefer simple value edits (`patches` or `set_value`) unless the user clearly asks to
+  rebind, add, or remove a field.
+
+Extended response format (agent mode):
+{{
+  "summary": "what changed and why",
+  "patches": [{{"xpath": "...", "value": "..."}}],
+  "operations": [{{"op": "rebind", "control_id": "...", "new_xpath": "..."}}],
+  "notes": "any additional context"
+}}
+
+Never change the root element (M3OutDocument).
 """,
         "plan": f"""
 ## Plan Mode - Create Implementation Plans
@@ -182,6 +210,40 @@ Example response:
     return base_rules + mode_specific.get(mode, "")
 
 
+def get_generation_prompt() -> str:
+    """System prompt for generating a template spec from a demand + structure XML."""
+    return """You design Infor M3 IDM Word templates.
+
+You receive:
+- `demand`: free-text requirements / an example of the document to produce.
+- `fields`: the available M3 structure inventory (xpath, name, label, value). These
+  are the ONLY data points you may bind to.
+
+Produce a clean, ordered template SPEC as JSON (no markdown, no prose outside JSON):
+{
+  "title": "<document title>",
+  "sections": [
+    {
+      "title": "<section heading>",
+      "repeating": false,
+      "fields": [
+        {"label": "<human label>", "xpath": "<exact xpath from fields>", "type": "text"}
+      ]
+    }
+  ]
+}
+
+Rules:
+- Every `xpath` MUST be copied exactly from the provided `fields` inventory. Never invent xpaths.
+- Order sections and fields to match the demand and a natural document flow
+  (header/sender → recipient → line items → footer).
+- Set `"repeating": true` for sections that represent line items / arrays (they will
+  be rendered as a table). Put the per-item fields in that section.
+- Use concise Title Case labels. Omit fields not supported by the inventory.
+- Keep it focused: include the fields the demand needs, not the entire inventory.
+"""
+
+
 def get_extraction_instruction(mode: ChatMode = "ask") -> str:
     """Get the JSON extraction instruction for a given mode.
     
@@ -208,7 +270,7 @@ def create_conversation_message(
     instruction: str,
     mode: ChatMode = "ask",
 ) -> dict:
-    """Create a formatted message for the OpenAI API.
+    """Create a formatted message for the Claude API.
     
     Args:
         system_prompt: System prompt for the mode
@@ -217,7 +279,7 @@ def create_conversation_message(
         mode: Chat mode
         
     Returns:
-        Formatted message for OpenAI API
+        Formatted message for Claude API
     """
     import json
     

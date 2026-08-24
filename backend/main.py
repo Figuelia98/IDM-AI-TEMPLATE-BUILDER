@@ -16,14 +16,25 @@ from fastapi.responses import StreamingResponse
 from app.models import (
     AiEditRequest,
     AiEditResponse,
+    ControlBindingRequest,
     DocumentState,
+    FieldPatch,
     FieldUpdateRequest,
     HealthResponse,
+    TemplateOperation,
 )
-from app.services.ai_editor import get_openai_status, propose_patches
+from app.services.ai_editor import generate_template_spec, get_ai_status, propose_edits
+from app.services.file_extract import extract_text
 from app.services.merger import merge_docx
 from app.services.session_store import session_store
+from app.services.template_builder import build_flat_opc
 from app.services.structure_parser import apply_value, resolve_xpath_value
+from app.services.template_editor import (
+    add_content_control,
+    rebind_control,
+    remove_control,
+    set_control_binding,
+)
 
 load_dotenv(Path(__file__).resolve().parent / ".env")
 
@@ -64,7 +75,7 @@ async def health() -> HealthResponse:
     return HealthResponse(
         status="ok",
         document_loaded=session_store.loaded(),
-        openai=get_openai_status(),
+        ai=get_ai_status(),
     )
 
 
@@ -131,12 +142,28 @@ async def update_field(body: FieldUpdateRequest) -> DocumentState:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@app.patch("/api/controls/binding", response_model=DocumentState)
+async def update_control_binding(body: ControlBindingRequest) -> DocumentState:
+    """Manually re-point a Word content control at a new structure XPath."""
+    _require_document()
+    try:
+        docx = session_store.template_docx_bytes()
+        edited = set_control_binding(docx, body.control_id, body.xpath, body.script)
+        session_store.save_template_docx(edited, keep_undo=True)
+        return session_store.document_state()
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @app.post("/api/ai-edit", response_model=AiEditResponse)
 async def ai_edit(body: AiEditRequest) -> AiEditResponse:
     state = _require_document()
     extra_fields = _binding_fields(state)
+    controls_inventory = _control_inventory(state)
     try:
-        summary, patches = propose_patches(state.tree, body.instruction, body.mode, body.useRules, extra_fields)
+        summary, operations = propose_edits(
+            state.tree, body.instruction, body.mode, body.useRules, extra_fields, controls_inventory
+        )
     except RuntimeError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except ValueError as exc:
@@ -145,22 +172,100 @@ async def ai_edit(body: AiEditRequest) -> AiEditResponse:
         logger.exception("AI edit failed")
         raise HTTPException(status_code=502, detail=f"AI edit failed: {exc}") from exc
 
-    applied = []
-    skipped = []
-    if patches:
-        root = session_store.structure_root()
-        for patch in patches:
-            try:
-                apply_value(root, patch.xpath, patch.value)
-                applied.append(patch)
-            except ValueError:
-                skipped.append(patch.xpath)
-        if applied:
-            session_store.save_root(root, keep_undo=True)
-        summary = summary or f"Applied {len(applied)} field change(s)."
+    applied, skipped = _apply_operations(operations)
+    if operations:
+        summary = summary or f"Applied {len(applied)} change(s)."
         if skipped:
-            summary = f"{summary} Skipped {len(skipped)} xpath(s) not present in the XML."
-    return AiEditResponse(summary=summary, patches=applied, document=session_store.document_state())
+            summary = f"{summary}\n\nSkipped {len(skipped)}: " + "; ".join(skipped)
+
+    patches = [
+        FieldPatch(xpath=op.xpath or "", value=op.value or "")
+        for op in applied
+        if op.op == "set_value"
+    ]
+    return AiEditResponse(
+        summary=summary,
+        patches=patches,
+        operations=applied,
+        document=session_store.document_state(),
+    )
+
+
+def _apply_operations(
+    operations: list[TemplateOperation],
+) -> tuple[list[TemplateOperation], list[str]]:
+    """Apply a mix of structure-value and template-layout operations.
+
+    Structure edits are applied first (single save), then template edits (single
+    save), so ``undo`` reverts the template change first, then the structure change.
+    """
+    applied: list[TemplateOperation] = []
+    skipped: list[str] = []
+
+    value_ops = [op for op in operations if op.op == "set_value"]
+    template_ops = [op for op in operations if op.op != "set_value"]
+
+    # 1. Structure-value edits.
+    if value_ops:
+        root = session_store.structure_root()
+        changed = False
+        for op in value_ops:
+            try:
+                apply_value(root, op.xpath or "", op.value or "")
+                applied.append(op)
+                changed = True
+            except ValueError:
+                skipped.append(f"set_value {op.xpath}")
+        if changed:
+            session_store.save_root(root, keep_undo=True)
+
+    # 2. Template-layout edits (rebind / add / remove).
+    if template_ops:
+        docx = session_store.template_docx_bytes()
+        changed = False
+        for op in template_ops:
+            try:
+                if op.op == "rebind":
+                    docx = rebind_control(docx, op.control_id or "", op.new_xpath or "")
+                elif op.op == "add_field":
+                    docx = add_content_control(docx, op.label or "", op.xpath or "", op.script)
+                elif op.op == "remove_field":
+                    docx = remove_control(docx, op.control_id or "")
+                else:
+                    skipped.append(f"unknown op {op.op}")
+                    continue
+                applied.append(op)
+                changed = True
+            except ValueError as exc:
+                skipped.append(f"{op.op}: {exc}")
+        if changed:
+            session_store.save_template_docx(docx, keep_undo=True)
+
+    return applied, skipped
+
+
+@app.post("/api/ai-generate", response_model=DocumentState)
+async def ai_generate(demand: UploadFile = File(...)) -> DocumentState:
+    """Generate a new Word template (Flat OPC XML) from a demand/example file.
+
+    Requires a structure XML to be loaded first (upload or load-samples) — the
+    generated template binds to that structure's fields.
+    """
+    state = _require_document()
+    demand_bytes = await demand.read()
+    try:
+        demand_text = extract_text(demand.filename or "demand", demand_bytes)
+        spec = generate_template_spec(state.tree, demand_text)
+        flat_opc = build_flat_opc(spec, state.structure_name)
+        name = f"{spec.get('title') or 'Generated Template'}.xml"
+        return session_store.set_generated_template(name, flat_opc)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Template generation failed")
+        raise HTTPException(status_code=502, detail=f"Template generation failed: {exc}") from exc
 
 
 @app.post("/api/undo", response_model=DocumentState)
@@ -181,6 +286,23 @@ async def export_xml() -> StreamingResponse:
         io.BytesIO(data.structure_xml),
         media_type="application/xml",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@app.get("/api/export/template-xml")
+async def export_template_xml() -> StreamingResponse:
+    """Download the AI-generated template as Word Flat OPC XML."""
+    _require_document()
+    flat_opc = session_store.generated_template_xml()
+    if flat_opc is None:
+        raise HTTPException(
+            status_code=400,
+            detail="No generated template to export. Use 'Generate template' first.",
+        )
+    return StreamingResponse(
+        io.BytesIO(flat_opc),
+        media_type="application/xml",
+        headers={"Content-Disposition": 'attachment; filename="generated_template.xml"'},
     )
 
 
@@ -293,6 +415,18 @@ def _docx_filename(template_name: str, structure_name: str) -> str:
     stem = Path(template_name).stem or Path(structure_name).stem or "document"
     stem = stem.replace("_Template", "").replace(" Template", "").strip() or "document"
     return f"{stem}.docx"
+
+
+def _control_inventory(state: DocumentState) -> list[dict]:
+    """Content controls the AI can rebind/remove: id, label, current xpath."""
+    return [
+        {
+            "control_id": control.control_id,
+            "label": control.mapped_name or control.alias or control.text or control.control_id,
+            "xpath": control.xpath or control.mapped_xpath,
+        }
+        for control in state.controls
+    ]
 
 
 def _binding_fields(state: DocumentState) -> list[dict]:

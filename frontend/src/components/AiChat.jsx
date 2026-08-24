@@ -8,10 +8,10 @@ const CHAT_MODES = {
   DEBUG: { id: 'debug', label: 'Debug', icon: '🔍', description: 'Debug and analyze template issues' }
 };
 
-export default function AiChat({ messages, busy, canUndo, openai, onSend, onUndo }) {
+export default function AiChat({ messages, busy, canUndo, ai, onSend, onUndo }) {
   const [draft, setDraft] = useState('');
   const [mode, setMode] = useState(CHAT_MODES.ASK.id);
-  const enabled = openai?.enabled;
+  const enabled = ai?.enabled;
   
   const currentMode = Object.values(CHAT_MODES).find(m => m.id === mode);
 
@@ -30,7 +30,7 @@ export default function AiChat({ messages, busy, canUndo, openai, onSend, onUndo
           <div>
             <h3 className="text-sm font-semibold text-infor-navy">AI editor</h3>
             <p className="text-xs text-slate-500">
-              {enabled ? `Using ${openai.model || 'OpenAI'}` : openai?.reason || 'AI unavailable'}
+              {enabled ? `Using ${ai.model || 'Claude'}` : ai?.reason || 'AI unavailable'}
             </p>
           </div>
           <button type="button" className="btn-secondary !px-2 !py-1 text-xs" disabled={!canUndo || busy} onClick={onUndo}>
@@ -116,6 +116,19 @@ export default function AiChat({ messages, busy, canUndo, openai, onSend, onUndo
                     {patch.xpath.split('/').pop()} → {patch.value || '∅'}
                   </li>
                 ))}
+              </ul>
+            ) : null}
+            {message.operations?.filter((op) => op.op !== 'set_value').length ? (
+              <ul className="mt-2 space-y-1 border-t border-white/20 pt-2">
+                {message.operations
+                  .filter((op) => op.op !== 'set_value')
+                  .map((op, index) => (
+                    <li key={index} className="font-mono text-[10px] opacity-80">
+                      {op.op === 'rebind' && `rebind ${op.control_id} → ${op.new_xpath}`}
+                      {op.op === 'add_field' && `add "${op.label}" → ${op.xpath}`}
+                      {op.op === 'remove_field' && `remove ${op.control_id}`}
+                    </li>
+                  ))}
               </ul>
             ) : null}
           </div>
