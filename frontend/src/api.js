@@ -47,12 +47,26 @@ export function updateField(xpath, value) {
   });
 }
 
+export function updateControlBinding(controlId, xpath) {
+  return request('/api/controls/binding', {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ control_id: controlId, xpath }),
+  });
+}
+
 export function aiEdit(instruction, mode = "agent", useRules = true) {
   return request('/api/ai-edit', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ instruction, mode, useRules }),
   });
+}
+
+export function generateTemplate(demandFile) {
+  const form = new FormData();
+  form.append('demand', demandFile);
+  return request('/api/ai-generate', { method: 'POST', body: form });
 }
 
 export function undoEdit() {
@@ -69,8 +83,14 @@ export async function getTemplatePdf() {
   return response.blob();
 }
 
+const EXPORT_PATHS = {
+  docx: '/api/export/docx',
+  xml: '/api/export/xml',
+  'template-xml': '/api/export/template-xml',
+};
+
 export async function downloadExport(kind) {
-  const path = kind === 'docx' ? '/api/export/docx' : '/api/export/xml';
+  const path = EXPORT_PATHS[kind] || EXPORT_PATHS.xml;
   const response = await request(path);
   const blob = await response.blob();
   const disposition = response.headers.get('content-disposition') || '';

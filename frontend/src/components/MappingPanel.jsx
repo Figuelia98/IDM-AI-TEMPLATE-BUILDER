@@ -1,11 +1,34 @@
+import { useEffect, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Info, XCircle } from 'lucide-react';
 
-function XpathBadge({ xpath }) {
-  if (!xpath) return null;
+function EditableXpath({ control, onRebind, busy }) {
+  const initial = control.xpath || '';
+  const [value, setValue] = useState(initial);
+
+  useEffect(() => {
+    setValue(control.xpath || '');
+  }, [control.control_id, control.xpath]);
+
+  function commit() {
+    const next = value.trim();
+    if (next && next !== (control.xpath || '')) {
+      onRebind(control.control_id, next);
+    }
+  }
+
   return (
-    <span className="mt-0.5 block truncate font-mono text-[10px] text-slate-400">
-      {xpath}
-    </span>
+    <input
+      className="mt-1 w-full rounded border border-slate-200 bg-white px-1.5 py-1 font-mono text-[10px] text-slate-600 outline-none focus:border-infor-blue disabled:opacity-50"
+      value={value}
+      placeholder="/M3OutDocument/…  (set XPath binding)"
+      disabled={busy}
+      spellCheck={false}
+      onChange={(event) => setValue(event.target.value)}
+      onBlur={commit}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter') event.currentTarget.blur();
+      }}
+    />
   );
 }
 
@@ -37,7 +60,7 @@ function ReasonBadge({ control }) {
   return null;
 }
 
-export default function MappingPanel({ document }) {
+export default function MappingPanel({ document, onRebind, busy }) {
   const controls = document?.controls || [];
   const mapped = controls.filter((c) => c.xpath && c.resolved);
   const xpathMissing = controls.filter((c) => c.xpath && !c.resolved);
@@ -88,7 +111,7 @@ export default function MappingPanel({ document }) {
                     </p>
                     <ReasonBadge control={control} />
                   </div>
-                  <XpathBadge xpath={control.xpath || control.mapped_xpath} />
+                  <EditableXpath control={control} onRebind={onRebind} busy={busy} />
                 </li>
               ))}
             </ul>
@@ -116,7 +139,7 @@ export default function MappingPanel({ document }) {
                     </p>
                     <ReasonBadge control={control} />
                   </div>
-                  <XpathBadge xpath={control.xpath} />
+                  <EditableXpath control={control} onRebind={onRebind} busy={busy} />
                 </li>
               ))}
             </ul>
@@ -149,6 +172,7 @@ export default function MappingPanel({ document }) {
                       Placeholder: "{control.text}"
                     </span>
                   )}
+                  <EditableXpath control={control} onRebind={onRebind} busy={busy} />
                 </li>
               ))}
             </ul>

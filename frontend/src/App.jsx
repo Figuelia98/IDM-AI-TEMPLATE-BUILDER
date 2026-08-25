@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
-import { Download, FileCode2, FileType, ListTree, Loader2, RotateCcw, TableProperties, BookOpen } from 'lucide-react';
+import { Download, FileCode2, FileType, ListTree, Loader2, RotateCcw, Sparkles, TableProperties, BookOpen } from 'lucide-react';
 import AiChat from './components/AiChat';
 import FieldTree from './components/FieldTree';
+import GeneratePanel from './components/GeneratePanel';
 import MappingPanel from './components/MappingPanel';
 import RulesPanel from './components/RulesPanel';
 import TemplatePanel from './components/TemplatePanel';
@@ -9,15 +10,17 @@ import UploadPanel from './components/UploadPanel';
 import {
   aiEdit,
   downloadExport,
+  generateTemplate,
   getHealth,
   loadSamples,
   undoEdit,
+  updateControlBinding,
   updateField,
   uploadFiles,
 } from './api';
 
-function newMessage(role, text, patches = []) {
-  return { id: `${Date.now()}-${Math.random()}`, role, text, patches };
+function newMessage(role, text, patches = [], operations = []) {
+  return { id: `${Date.now()}-${Math.random()}`, role, text, patches, operations };
 }
 
 function toggleClass(active) {
@@ -35,8 +38,10 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [showFields, setShowFields] = useState(true);
-  const [showMapping, setShowMapping] = useState(false);
+  const [showMapping, setShowMapping] = useState(true);
   const [showRules, setShowRules] = useState(false);
+  const [showGenerate, setShowGenerate] = useState(false);
+  const [templateGenerated, setTemplateGenerated] = useState(false);
   const [useRules, setUseRules] = useState(true);
   const [previewRevision, setPreviewRevision] = useState(0);
 
@@ -75,6 +80,23 @@ export default function App() {
     await run(() => updateField(xpath, value));
   }
 
+  async function handleRebind(controlId, xpath) {
+    await run(() => updateControlBinding(controlId, xpath));
+  }
+
+  async function handleGenerate(file) {
+    setBusy(true);
+    setError('');
+    try {
+      applyDocument(await generateTemplate(file));
+      setTemplateGenerated(true);
+    } catch (err) {
+      setError(err.message || 'Template generation failed');
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handleAi(instruction, mode = 'agent') {
     setMessages((current) => [...current, newMessage('user', instruction)]);
     setBusy(true);
@@ -84,7 +106,12 @@ export default function App() {
       applyDocument(result.document);
       setMessages((current) => [
         ...current,
-        newMessage('assistant', result.summary || 'Updated fields.', result.patches || []),
+        newMessage(
+          'assistant',
+          result.summary || 'Updated fields.',
+          result.patches || [],
+          result.operations || [],
+        ),
       ]);
     } catch (err) {
       const text = err.message || 'AI edit failed';
@@ -117,7 +144,9 @@ export default function App() {
     setPreviewRevision(0);
     setMessages([]);
     setShowFields(true);
-    setShowMapping(false);
+    setShowMapping(true);
+    setShowGenerate(false);
+    setTemplateGenerated(false);
   }
 
   return (
@@ -141,6 +170,10 @@ export default function App() {
               <button type="button" className={toggleClass(showRules)} onClick={() => setShowRules((value) => !value)}>
                 <BookOpen className="h-4 w-4" />
                 Rules
+              </button>
+              <button type="button" className={toggleClass(showGenerate)} onClick={() => setShowGenerate((value) => !value)}>
+                <Sparkles className="h-4 w-4" />
+                Generate
               </button>
               <button type="button" className="btn-secondary !bg-white/10 !text-white !border-white/20" onClick={handleNewFiles}>
                 <RotateCcw className="h-4 w-4" />
@@ -186,15 +219,25 @@ export default function App() {
           </div>
           {showMapping ? (
             <div className="flex w-80 shrink-0 flex-col">
-              <MappingPanel document={document} />
+              <MappingPanel document={document} onRebind={handleRebind} busy={busy} />
             </div>
           ) : null}
           {showRules ? (
             <div className="flex w-80 shrink-0 flex-col">
-              <RulesPanel 
-                useRules={useRules} 
+              <RulesPanel
+                useRules={useRules}
                 onToggleRules={setUseRules}
                 onAddRule={(rule) => {}}
+              />
+            </div>
+          ) : null}
+          {showGenerate ? (
+            <div className="flex w-80 shrink-0 flex-col">
+              <GeneratePanel
+                onGenerate={handleGenerate}
+                onExportTemplateXml={() => handleExport('template-xml')}
+                canExport={templateGenerated}
+                busy={busy}
               />
             </div>
           ) : null}
@@ -203,7 +246,7 @@ export default function App() {
               messages={messages}
               busy={busy}
               canUndo={document.can_undo}
-              openai={health?.openai}
+              ai={health?.ai}
               onSend={handleAi}
               onUndo={handleUndo}
             />

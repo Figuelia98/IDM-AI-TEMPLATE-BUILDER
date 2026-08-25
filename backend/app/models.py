@@ -44,7 +44,7 @@ class DocumentState(BaseModel):
 class HealthResponse(BaseModel):
     status: str
     document_loaded: bool
-    openai: dict
+    ai: dict
 
 
 class FieldPatch(BaseModel):
@@ -57,6 +57,33 @@ class FieldUpdateRequest(BaseModel):
     value: str
 
 
+class ControlBindingRequest(BaseModel):
+    """Manually re-point a Word content control at a new structure XPath."""
+
+    control_id: str
+    xpath: str
+    script: str | None = None
+
+
+class TemplateOperation(BaseModel):
+    """A single AI-proposed edit against the structure XML and/or Word template.
+
+    - ``set_value``   : set a field's value in the structure XML (xpath, value)
+    - ``rebind``      : re-point a content control at a new xpath (control_id, new_xpath)
+    - ``add_field``   : insert a new content control bound to xpath (label, xpath, [section])
+    - ``remove_field``: delete a content control (control_id)
+    """
+
+    op: Literal["set_value", "rebind", "add_field", "remove_field"] = "set_value"
+    xpath: str | None = None
+    value: str | None = None
+    control_id: str | None = None
+    new_xpath: str | None = None
+    label: str | None = None
+    section: str | None = None
+    script: str | None = None
+
+
 class AiEditRequest(BaseModel):
     instruction: str
     mode: Literal["ask", "agent", "plan", "debug"] = "agent"
@@ -65,5 +92,6 @@ class AiEditRequest(BaseModel):
 
 class AiEditResponse(BaseModel):
     summary: str
-    patches: list[FieldPatch]
+    patches: list[FieldPatch] = Field(default_factory=list)
+    operations: list[TemplateOperation] = Field(default_factory=list)
     document: DocumentState
