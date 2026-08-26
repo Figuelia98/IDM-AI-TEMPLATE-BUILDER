@@ -155,6 +155,7 @@ npm run dev
 
 | Method | Path | Purpose |
 |---|---|---|
+| GET | `/` | API-info JSON (name, UI URL, links to `/api/health` and `/docs`) — **not** under `/api` |
 | GET | `/api/health` | Status + `document_loaded` + OpenAI config status |
 | POST | `/api/upload` | Multipart: `structure_xml` + `template` → `DocumentState` |
 | POST | `/api/load-samples` | Load bundled sample files |
@@ -168,6 +169,8 @@ npm run dev
 | GET | `/api/template/docx` / `/api/template/pdf` | Raw template preview |
 
 `DocumentState` (see `models.py`) carries the field `tree`, `controls`, and counts the UI displays.
+
+`/api/ai-edit` returns an **`AiEditResponse`** = `{summary, patches[], document}` (not a bare `DocumentState`): only the patches actually applied are echoed in `patches`, and `summary` appends a note about any XPaths skipped because they weren't in the XML/inventory. Load-samples resolves files by glob (`*Structure*.xml` / `*Template*.xml`) in `samples/` first, then the project root.
 
 ---
 
